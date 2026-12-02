@@ -49,6 +49,21 @@ splits into parts of at most 28,000 chars and can copy each part as JSON
 them as a `.json` file. If the full prompt exceeds the selected mode's limit a
 warning is shown before copying.
 
+## Prompt format
+
+Open the settings gear (next to "Send Goal") and pick a prompt format. The
+choice is saved in `localStorage` (`chatbridge.promptFormat`).
+
+- **Text** (default): the prompt is plain text, as before.
+- **JSON**: the prompt is one JSON document (`format`, `mode`, `goal`,
+  `project_tree`, `files`, `reply_rules`). File contents are arrays of lines,
+  so long files split cleanly. The first part is copied to the clipboard, and
+  the "Copy as JSON" panel offers copy-all and a `.json` download. The AI still
+  replies with the same tagged blocks, so the apply flow does not change.
+
+The same option is available through `/api/build_prompt` as `prompt_format`
+(`"text"` or `"json"`; anything else falls back to text).
+
 ## AI reply format
 
 The prompt asks the AI to reply with tagged blocks:
@@ -64,7 +79,7 @@ Windows paths such as `C:\project\file.py:10-20` are supported.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests -q                 # unit tests (80+)
+pytest tests -q                 # unit tests (107)
 python -m playwright install chromium
 pytest e2e -q                   # Playwright end-to-end tests
 ```

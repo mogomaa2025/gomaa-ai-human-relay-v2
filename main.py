@@ -151,6 +151,7 @@ def api_build_prompt():
         return jsonify({"error": "applied_log must be a list."}), 400
 
     include_tree = _as_bool(data.get("include_tree", True), True)
+    prompt_format = PromptBuilder.normalize_prompt_format(data.get("prompt_format", "text"))
 
     try:
         result = prompt_builder.build(
@@ -162,6 +163,7 @@ def api_build_prompt():
             answers=answers,
             applied_log=applied_log,
             mode=mode,
+            prompt_format=prompt_format,
         )
     except Exception as e:
         return jsonify({"error": str(e)}), 400
@@ -407,12 +409,10 @@ def api_paste_item():
                 if action == "cut":
                     src.unlink()
             elif src.is_dir() and not src.is_symlink():
-                import shutil
                 shutil.copytree(src, dst, symlinks=True)
                 if action == "cut":
                     shutil.rmtree(src)
             else:
-                import shutil
                 shutil.copy2(src, dst)
                 if action == "cut":
                     src.unlink()

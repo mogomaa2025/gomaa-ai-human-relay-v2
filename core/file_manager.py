@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import string
 import tempfile
 import threading
@@ -382,6 +383,18 @@ class FileManager:
             return "\n".join(sliced), total
 
     @staticmethod
+    def _apply_target_mode(tmp_name: str, target: Path) -> None:
+        """mkstemp creates 0600 files; keep the existing file's permissions instead.
+
+        A new file gets the usual 0644 so it is readable by others, like a normal save.
+        """
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+        except OSError:
+            mode = 0o644
+        os.chmod(tmp_name, mode)
+
+    @staticmethod
     def _atomic_write(target: Path, content: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tmp_cb_", suffix=target.suffix)
@@ -390,6 +403,7 @@ class FileManager:
                 fh.write(content)
                 fh.flush()
                 os.fsync(fh.fileno())
+            FileManager._apply_target_mode(tmp_name, target)
             os.replace(tmp_name, target)
         except Exception:
             if os.path.exists(tmp_name):
@@ -405,6 +419,7 @@ class FileManager:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
+            FileManager._apply_target_mode(tmp_name, target)
             os.replace(tmp_name, target)
         except Exception:
             if os.path.exists(tmp_name):

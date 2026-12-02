@@ -1,5 +1,14 @@
 # CHANGELOG — ChatBridge (Gomaa Relay)
 
+## Round-8 batch (branch improve-json-prompt)
+- Prompt format setting (Text / JSON) in the settings modal, saved in `localStorage`; sent as `prompt_format` to `/api/build_prompt`.
+- JSON prompt: one JSON document with goal, project tree, file views (full, range, outline, error) and reply rules; chunking still splits on line boundaries.
+- Text prompt output is unchanged (verified against a baseline across modes, chunk sizes and file specs).
+- Atomic writes keep the existing file's permissions (a saved script no longer drops from 0755 to 0600); new files get 0644.
+- Patch apply refreshes the file tree even when some operations fail, so applied changes show up.
+- Removed redundant local `shutil` imports in the paste endpoint.
+- Unit suite now 107 tests. Playwright e2e was not run in this batch (Chromium not installed in the environment).
+
 ## Round-7 batch (implemented)
 - `safe_path` now rejects `..` traversal components, and undo containment checks reject them too.
 - Patch operations hold the FileManager lock across the whole apply (read, validate, write).

@@ -16,6 +16,7 @@ const App = {
   isProcessing: false,
   ctxPath: "",
   mode: localStorage.getItem("chatbridge.mode") || "gemini",
+  promptFormat: localStorage.getItem("chatbridge.promptFormat") === "json" ? "json" : "text",
   jsonParts: [],
   modeMeta: {},
 
@@ -144,6 +145,17 @@ const App = {
     };
   },
 
+  initPromptFormat() {
+    const select = document.getElementById("promptFormat");
+    if (!select) return;
+    select.value = this.promptFormat;
+    select.onchange = () => {
+      this.promptFormat = select.value === "json" ? "json" : "text";
+      localStorage.setItem("chatbridge.promptFormat", this.promptFormat);
+      this.toggleJsonButton();
+    };
+  },
+
   updateModeMeta() {
     const picker = document.getElementById("modePicker");
     const opt = picker && picker.selectedOptions && picker.selectedOptions[0];
@@ -168,7 +180,7 @@ const App = {
   toggleJsonButton() {
     const btn = document.getElementById("copyJsonBtn");
     if (!btn) return;
-    const isJson = (this.modeMeta.format || "text") === "json_parts";
+    const isJson = (this.modeMeta.format || "text") === "json_parts" || this.promptFormat === "json";
     btn.classList.toggle("hidden", !isJson);
     if (!isJson) {
       const panel = document.getElementById("jsonPartsPanel");
@@ -936,6 +948,7 @@ const App = {
         answers,
         applied_log: this.appliedLog,
         mode: this.mode,
+        prompt_format: this.promptFormat,
       }),
     });
     let data;
@@ -1302,6 +1315,11 @@ const App = {
         }
       });
 
+      // Refresh the tree even when some ops failed: the others may already be on disk.
+      if (apply) {
+        await this.loadFiles();
+      }
+
       if (failedItems.length > 0) {
         this.lastFailedErrors = failedItems;
         this.setLedState(false, failedItems.map((f) => `${f.path}: ${f.message}`).join(" | "));
@@ -1324,10 +1342,6 @@ const App = {
       } else {
         this.lastFailedErrors = [];
         this.setLedState(true);
-      }
-
-      if (apply) {
-        await this.loadFiles();
       }
 
       // Handle AI-requested files automatically
@@ -1563,6 +1577,7 @@ const App = {
     this.setLedState(true);
     this.setStage("goal");
     this.initModePicker();
+    this.initPromptFormat();
 
     // Auto-capture clipboard on window focus, visibility change, paste box focus, and background poll
     window.addEventListener("focus", () => this.tryAutoCaptureClipboard());

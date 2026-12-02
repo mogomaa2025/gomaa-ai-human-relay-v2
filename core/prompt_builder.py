@@ -1,4 +1,5 @@
 import ast
+import json
 import re
 from core.file_manager import FileManager
 from core.modes import DEFAULT_MODE, MODES, get_mode
@@ -131,6 +132,97 @@ class PromptBuilder:
             chunks.append(current)
         return chunks or [""]
 
+    PROMPT_FORMATS = ("text", "json")
+
+    @classmethod
+    def normalize_prompt_format(cls, value) -> str:
+        """Return a supported prompt format; anything unknown falls back to text."""
+        if isinstance(value, str) and value.strip().lower() in cls.PROMPT_FORMATS:
+            return value.strip().lower()
+        return "text"
+
+    def _read_spec(self, spec) -> dict:
+        """Read one file spec. Read errors are kept in the result, not raised."""
+        if not isinstance(spec, dict):
+            return {"kind": "invalid_spec"}
+        rel = spec.get("path")
+        if not isinstance(rel, str) or not rel.strip():
+            return {"kind": "missing_path"}
+        spec_mode = spec.get("mode", "full")
+        if not isinstance(spec_mode, str):
+            spec_mode = "full"
+        start = self._to_int(spec.get("start"))
+        end = self._to_int(spec.get("end"))
+        try:
+            if spec_mode == "range" and (start or end):
+                text, total = self._fm.read_text(rel, start, end)
+                return {
+                    "kind": "range", "path": rel, "text": text, "total": total,
+                    "start": start or 1, "end": end or total,
+                }
+            if spec_mode == "outline":
+                raw, total = self._fm.read_text(rel)
+                return {"kind": "outline", "path": rel, "total": total, "text": self._extract_outline(rel, raw)}
+            raw, _ = self._fm.read_text(rel)
+            return {"kind": "full", "path": rel, "text": raw}
+        except Exception as e:
+            return {"kind": "error", "path": rel, "error": str(e)}
+
+    @staticmethod
+    def _to_int(value):
+        if value in (None, ""):
+            return None
+        if isinstance(value, bool):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _render_text_file(entry: dict) -> str:
+        kind = entry["kind"]
+        if kind == "invalid_spec":
+            return "=== FILE: (invalid spec) ==="
+        if kind == "missing_path":
+            return "=== FILE: (missing path) ==="
+        rel = entry["path"]
+        if kind == "range":
+            return f"=== FILE: {rel} (lines {entry['start']}-{entry['end']} of {entry['total']}) ===\n{entry['text']}"
+        if kind == "outline":
+            return f"=== OUTLINE: {rel} ({entry['total']} lines) ===\n{entry['text']}"
+        if kind == "error":
+            return f"=== FILE: {rel} (error: {entry['error']}) ==="
+        return f"=== FILE: {rel} ===\n{entry['text']}"
+
+    @staticmethod
+    def _render_json_file(entry: dict) -> dict:
+        kind = entry["kind"]
+        if kind in ("invalid_spec", "missing_path"):
+            return {"kind": kind}
+        out = {"path": entry["path"]}
+        if kind == "error":
+            out["view"] = "error"
+            out["error"] = entry["error"]
+        elif kind == "range":
+            out["view"] = "range"
+            out["lines"] = f"{entry['start']}-{entry['end']} of {entry['total']}"
+            out["content"] = entry["text"].splitlines()
+        elif kind == "outline":
+            out["view"] = "outline"
+            out["total_lines"] = entry["total"]
+            out["content"] = entry["text"].splitlines()
+        else:
+            out["view"] = "full"
+            out["content"] = entry["text"].splitlines()
+        return out
+
+    def _tree_entries(self) -> tuple[list[str], int, bool]:
+        tree_limit = getattr(self._fm, "TREE_LIMIT", 250)
+        scanned_items = self._fm.scan_files(limit=tree_limit)
+        entries = [f"{item['path']} ({item.get('lines', 0)} lines)" for item in scanned_items]
+        return entries, tree_limit, len(scanned_items) >= tree_limit
+
     def build(
         self,
         task: str,
@@ -141,11 +233,13 @@ class PromptBuilder:
         answers: list[dict] | None = None,
         applied_log: list[str] | None = None,
         mode: str = DEFAULT_MODE,
+        prompt_format: str = "text",
     ) -> dict:
         mode_key = (mode or "").strip().lower() if isinstance(mode, str) else ""
         if mode_key not in MODES:
             mode_key = DEFAULT_MODE
         cfg = get_mode(mode_key)
+        prompt_format = self.normalize_prompt_format(prompt_format)
 
         if not isinstance(task, str):
             task = "" if task is None else str(task)
@@ -168,73 +262,32 @@ class PromptBuilder:
             effective_chunk = min(int(chunk_size), cfg["chunk_chars"], cfg["max_input_chars"])
         effective_chunk = max(1000, effective_chunk)
 
-        sections: list[str] = []
-
-        if include_tree:
-            tree_limit = getattr(self._fm, "TREE_LIMIT", 250)
-            scanned_items = self._fm.scan_files(limit=tree_limit)
-            tree_entries = [f"{item['path']} ({item.get('lines', 0)} lines)" for item in scanned_items]
-            truncation_note = ""
-            if len(scanned_items) >= tree_limit:
-                truncation_note = f"\n... (tree truncated to first {tree_limit} files; use scan with include_ignored if needed)"
-            sections.append(
-                "TREE (with exact line counts):\n" +
-                "\n".join(tree_entries) +
-                truncation_note +
-                "\n\nINSTRUCTION NOTICE: Be token-efficient. Do NOT request full files unless absolutely necessary. Inspect the line counts above and request specific line ranges (e.g., core/prompt_builder.py:50-150) using <<<NEED_FILES>>> when examining or editing large files."
-            )
-
-        def _to_int(value):
-            if value in (None, ""):
-                return None
-            if isinstance(value, bool):
-                return None
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                return None
-
-        for spec in file_specs:
-            if not isinstance(spec, dict):
-                sections.append("=== FILE: (invalid spec) ===")
-                continue
-            rel = spec.get("path")
-            if not isinstance(rel, str) or not rel.strip():
-                sections.append("=== FILE: (missing path) ===")
-                continue
-            spec_mode = spec.get("mode", "full")
-            if not isinstance(spec_mode, str):
-                spec_mode = "full"
-            start = _to_int(spec.get("start"))
-            end = _to_int(spec.get("end"))
-            try:
-                if spec_mode == "range" and (start or end):
-                    text, total = self._fm.read_text(rel, start, end)
-                    sections.append(f"=== FILE: {rel} (lines {start or 1}-{end or total} of {total}) ===\n{text}")
-                elif spec_mode == "outline":
-                    raw, total = self._fm.read_text(rel)
-                    outline = self._extract_outline(rel, raw)
-                    sections.append(f"=== OUTLINE: {rel} ({total} lines) ===\n{outline}")
-                else:
-                    raw, _ = self._fm.read_text(rel)
-                    sections.append(f"=== FILE: {rel} ===\n{raw}")
-            except Exception as e:
-                sections.append(f"=== FILE: {rel} (error: {e}) ===")
-
         goal_header = f"GOAL (Step {goal_step}):\n{task.strip()}"
         if applied_log:
             goal_header += "\n\nPREVIOUSLY APPLIED:\n" + "\n".join(f"- {item}" for item in applied_log)
-        if answers:
-            ans_lines = [f"Q: {a.get('question', '')}\nA: {a.get('answer')}" for a in answers if a.get("answer")]
-            if ans_lines:
-                goal_header += "\n\nUSER ANSWERS:\n" + "\n".join(ans_lines)
+        kept_answers = [a for a in answers if a.get("answer")]
+        if kept_answers:
+            ans_lines = [f"Q: {a.get('question', '')}\nA: {a.get('answer')}" for a in kept_answers]
+            goal_header += "\n\nUSER ANSWERS:\n" + "\n".join(ans_lines)
 
         format_rules = self.FORMAT_RULES
         if cfg["output_format"] == "json_parts":
             format_rules += self.MODE_NOTE_JSON
 
-        sections.append(f"{goal_header}\n\n{format_rules}")
-        full_prompt = "\n\n".join(sections)
+        file_entries = [self._read_spec(spec) for spec in file_specs]
+        tree_entries, tree_limit, tree_truncated = self._tree_entries() if include_tree else ([], 0, False)
+
+        if prompt_format == "json":
+            full_prompt = self._build_json_document(
+                mode_key, goal_step, task, applied_log, kept_answers,
+                include_tree, tree_entries, tree_limit, tree_truncated,
+                file_entries, format_rules,
+            )
+        else:
+            full_prompt = self._build_text_document(
+                goal_header, format_rules, include_tree, tree_entries, tree_limit,
+                tree_truncated, file_entries,
+            )
 
         chunks = self._split_on_lines(full_prompt, effective_chunk)
         if len(chunks) > 1:
@@ -264,7 +317,60 @@ class PromptBuilder:
             "chars": len(full_prompt),
             "est_tokens": max(1, len(full_prompt) // 4),
             "mode": mode_key,
+            "prompt_format": prompt_format,
             "max_input_chars": cfg["max_input_chars"],
             "output_format": cfg["output_format"],
             "over_limit": len(full_prompt) > cfg["max_input_chars"],
         }
+
+    def _build_text_document(
+        self, goal_header, format_rules, include_tree, tree_entries, tree_limit, tree_truncated, file_entries,
+    ) -> str:
+        sections: list[str] = []
+        if include_tree:
+            truncation_note = ""
+            if tree_truncated:
+                truncation_note = f"\n... (tree truncated to first {tree_limit} files; use scan with include_ignored if needed)"
+            sections.append(
+                "TREE (with exact line counts):\n" +
+                "\n".join(tree_entries) +
+                truncation_note +
+                "\n\nINSTRUCTION NOTICE: Be token-efficient. Do NOT request full files unless absolutely necessary. Inspect the line counts above and request specific line ranges (e.g., core/prompt_builder.py:50-150) using <<<NEED_FILES>>> when examining or editing large files."
+            )
+        for entry in file_entries:
+            sections.append(self._render_text_file(entry))
+        sections.append(f"{goal_header}\n\n{format_rules}")
+        return "\n\n".join(sections)
+
+    def _build_json_document(
+        self, mode_key, goal_step, task, applied_log, answers, include_tree,
+        tree_entries, tree_limit, tree_truncated, file_entries, format_rules,
+    ) -> str:
+        doc: dict = {
+            "format": "chatbridge-prompt",
+            "version": 1,
+            "mode": mode_key,
+            "goal": {
+                "step": goal_step,
+                "task": task.strip(),
+                "previously_applied": list(applied_log),
+                "user_answers": [
+                    {"question": a.get("question", ""), "answer": a.get("answer")} for a in answers
+                ],
+            },
+        }
+        if include_tree:
+            truncated_note = ""
+            if tree_truncated:
+                truncated_note = f" Tree truncated to first {tree_limit} files."
+            doc["project_tree"] = {
+                "entries": tree_entries,
+                "note": (
+                    "Be token-efficient. Do NOT request full files unless absolutely necessary. "
+                    "Inspect the line counts above and request specific line ranges using NEED_FILES."
+                    + truncated_note
+                ),
+            }
+        doc["files"] = [self._render_json_file(entry) for entry in file_entries]
+        doc["reply_rules"] = format_rules
+        return json.dumps(doc, ensure_ascii=False, indent=2)
